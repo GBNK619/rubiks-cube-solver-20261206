@@ -172,7 +172,7 @@ const CORNER_COLORS: string[][] = [
 ];
 const EDGE_FACELETS: number[][] = [
   [5, 10], [7, 19], [3, 37], [1, 46],     // UR, UF, UL, UB
-  [32, 16], [34, 25], [30, 43], [28, 52], // DR, DF, DL, DB
+  [32, 16], [28, 25], [30, 43], [34, 52], // DR, DF, DL, DB
   [23, 12], [21, 41], [50, 39], [48, 14], // FR, FL, BL, BR
 ];
 const EDGE_COLORS: string[][] = [
