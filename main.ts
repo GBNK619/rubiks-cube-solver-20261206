@@ -494,9 +494,20 @@ function spend(nodes: NodeCounter): void {
   if (nodes.count > nodes.limit) throw ABORT;
 }
 
+// Per-attempt node ceiling for a single phase 2 search. Without it, one
+// expensive phase 2 attempt at an early phase 1 endpoint spends the whole
+// shared budget and the ABORT throw discards the entire solve, even though
+// other endpoints, or the same endpoint reached at a deeper phase 1 bound,
+// might solve cheaply. Exceeding this ceiling abandons only that attempt;
+// the shared hard budget in spend() still bounds the total work.
+const P2_ATTEMPT_NODES = 200000;
+
 // Depth-limited phase 2 search inside the subgroup. On success, path holds
-// the phase 2 move sequence.
-function dfs2(corn: number, udEdge: number, slicePerm: number, g: number, cap: number, prev: number, path: number[], nodes: NodeCounter): boolean {
+// the phase 2 move sequence. The leaf counter is the per-attempt ceiling:
+// once it is exceeded, the search unwinds with false instead of throwing,
+// so one hard endpoint cannot abort the whole solve.
+function dfs2(corn: number, udEdge: number, slicePerm: number, g: number, cap: number, prev: number, path: number[], nodes: NodeCounter, leaf: NodeCounter): boolean {
+  if (leaf.count > leaf.limit) return false;
   const h = Math.max(
     pruneCorn[slicePerm * N_PERM8 + corn],
     pruneEdge[slicePerm * N_PERM8 + udEdge],
@@ -507,12 +518,13 @@ function dfs2(corn: number, udEdge: number, slicePerm: number, g: number, cap: n
     const m = P2_MOVES[mi];
     if (!moveOk(m, prev)) continue;
     spend(nodes);
+    leaf.count++;
     path.push(m);
     if (dfs2(
       cornerPermMove[corn * 10 + mi],
       udEdgePermMove[udEdge * 10 + mi],
       slicePermMove[slicePerm * 10 + mi],
-      g + 1, cap, m, path, nodes,
+      g + 1, cap, m, path, nodes, leaf,
     )) return true;
     path.pop();
   }
@@ -541,7 +553,8 @@ function dfs1(
       for (let i = 0; i < 4; i++) spSeq[i] = ep[8 + i] - 8;
       const slicePerm = permEncode(spSeq, 4);
       const path2: number[] = [];
-      if (dfs2(corn, udEdge, slicePerm, 0, capTotal - g, -1, path2, nodes)) {
+      const leaf: NodeCounter = { count: 0, limit: P2_ATTEMPT_NODES };
+      if (dfs2(corn, udEdge, slicePerm, 0, capTotal - g, -1, path2, nodes, leaf)) {
         out.moves = path.concat(path2);
         return -1;
       }
@@ -654,12 +667,20 @@ function solveCube(cube: CubieCube): number[] {
   if (isSolved(cube)) return [];
   const first = solve(cube, 22, FIRST_SOLVE_NODES);
   globalNodes += first.nodesUsed;
-  if (first.moves === null) {
+  const firstMoves = first.moves;
+  if (firstMoves === null || !verify(cube, firstMoves)) {
+    // No verified first solution: one stronger fallback attempt, and its
+    // result is also verified before it may be returned. An unverified
+    // sequence is never written out.
     const retry = solve(cube, 24, FALLBACK_NODES);
     globalNodes += retry.nodesUsed;
-    return retry.moves ?? [];
+    if (retry.moves !== null && verify(cube, retry.moves)) return retry.moves;
+    return [];
   }
-  let best = first.moves;
+  // From here on, best is always a replay-verified solution. A later stage
+  // may replace it only with another verified solution; a failed stage
+  // leaves it untouched, so the first solution is a guaranteed fallback.
+  let best = firstMoves;
   let spent = first.nodesUsed;
   while (best.length > 15 && spent < PER_CUBE_NODES && globalNodes < GLOBAL_SHORTENING_CAP) {
     const allowance = Math.min(PER_CUBE_NODES - spent, GLOBAL_SHORTENING_CAP - globalNodes);
@@ -667,14 +688,12 @@ function solveCube(cube: CubieCube): number[] {
     spent += attempt.nodesUsed;
     globalNodes += attempt.nodesUsed;
     if (attempt.moves === null) break;
+    if (!verify(cube, attempt.moves)) break;
     best = attempt.moves;
   }
   const merged = mergeMoves(best);
   if (verify(cube, merged)) return merged;
-  if (verify(cube, best)) return best;
-  const rescue = solve(cube, 24, FALLBACK_NODES);
-  if (rescue.moves !== null && verify(cube, rescue.moves)) return rescue.moves;
-  return [];
+  return best;
 }
 
 // ---------------------------------------------------------------------------
